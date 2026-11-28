@@ -1,0 +1,56 @@
+"""Integration test over HTTP with independent cookie jars and a disposable database."""
+import http.cookiejar
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.request import build_opener, HTTPCookieProcessor, Request
+from urllib.error import HTTPError
+from uuid import uuid4
+import socket
+
+server=Path(__file__).resolve().parents[1]/"server/workspace.py"
+def client():return build_opener(HTTPCookieProcessor(http.cookiejar.CookieJar()))
+def call(agent,path,values=None):
+    body=json.dumps(values).encode() if values is not None else None
+    req=Request(base+path,body,{"Content-Type":"application/json"})
+    with agent.open(req,timeout=4) as response:return json.load(response)
+def op(agent,**data):return call(agent,"/op",dict(key=str(uuid4()),**data))
+def denied(status,fn):
+    try:fn()
+    except HTTPError as error:assert error.code==status
+    else:raise AssertionError("Access should have been rejected")
+
+with tempfile.TemporaryDirectory() as folder:
+    env={**os.environ,"SOVA_DB":folder+"/db"}
+    token=subprocess.check_output([sys.executable,server,"--owner-invite"],env=env,text=True).strip()
+    with socket.socket() as sock:sock.bind(("127.0.0.1",0)); port=sock.getsockname()[1]
+    base=f"http://127.0.0.1:{port}"
+    process=subprocess.Popen([sys.executable,server,"--local-http","--port",str(port)],env=env)
+    try:
+        for _ in range(60):
+            try:
+                with socket.create_connection(("127.0.0.1",port),.2):break
+            except OSError:time.sleep(.1)
+        a,b,c=client(),client(),client()
+        call(a,"/join",dict(name="A",token=token));token=op(a,action="invite",role="member")["invite"]
+        call(b,"/join",dict(name="B",token=token));denied(403,lambda:call(c,"/join",dict(name="C",token=token)))
+        denied(401,lambda:call(c,"/state"))
+        bid=call(b,"/state")["me"]["id"]
+        task=dict(key=str(uuid4()),action="task",title="Sample",assignee=bid,stage="Review")
+        call(a,"/op",task);call(a,"/op",task)
+        state=call(b,"/state");assert len(state["alerts"])==len(state["tasks"])==1
+        record=state["tasks"][0];record.update(action="task",stage="Done");op(b,**record)
+        assert call(a,"/state")["tasks"][0]["stage"]=="Done"
+        denied(409,lambda:op(b,**record))
+        op(a,action="room",name="Private",people=[bid]);room=call(b,"/state")["rooms"][-1]["id"]
+        op(b,action="message",room=room,body="Example")
+        assert call(a,"/state")["messages"][0]["body"]=="Example"
+        call(c,"/join",dict(name="C",token=op(a,action="invite",role="guest")["invite"]))
+        assert not call(c,"/state")["messages"];denied(403,lambda:op(c,action="message",room=room,body="Example"))
+        op(a,action="deactivate",user=bid);denied(401,lambda:call(b,"/state"))
+        print("PASS · invitations, assignments, notifications, revisions, retry, private room, revocation")
+    finally:process.terminate();process.wait()
