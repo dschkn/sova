@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS comment(id INTEGER PRIMARY KEY,task INT,user INT,body
 CREATE TABLE IF NOT EXISTS checklist(id INTEGER PRIMARY KEY,task INT,title TEXT,done INT DEFAULT 0);
 CREATE TABLE IF NOT EXISTS watching(task INT,user INT,PRIMARY KEY(task,user));
 CREATE TABLE IF NOT EXISTS activity(id INTEGER PRIMARY KEY,task INT,user INT,stage TEXT,created INT);
+CREATE TABLE IF NOT EXISTS read_marker(room INT,user INT,last INT,PRIMARY KEY(room,user));
 CREATE TABLE IF NOT EXISTS muted(room INT,user INT,PRIMARY KEY(room,user));
 CREATE TABLE IF NOT EXISTS archived(room INT,user INT,PRIMARY KEY(room,user));
 CREATE TABLE IF NOT EXISTS file(id INTEGER PRIMARY KEY,room INT,task INT,user INT,name TEXT,content BLOB);
@@ -82,7 +83,10 @@ def state(db, me):
         watching=rows("select task from watching where user=?",(uid,)),
         muted=rows("select room from muted where user=?",(uid,)),archived=rows("select room from archived where user=?",(uid,)),
         files=rows("select id,room,task,name from file where task is not null or room in (select room from participant where user=?)",(uid,)),
-        rooms=rows("select r.* from room r join participant p on r.id=p.room where p.user=?",(uid,)),
+        rooms=rows("""select r.*,(select count(*) from message m where m.room=r.id and m.user<>p.user and m.id>coalesce(f.last,0)) as unread
+            from room r join participant p on r.id=p.room left join read_marker f on f.room=r.id and f.user=p.user
+            where p.user=? order by r.id""",(uid,)),
+        invites=rows("select hash as id,role,expires from invite where expires>? and role!='owner'",(int(time.time()),)) if me["role"] in ("admin","owner") else [],
         messages=rows("select m.* from message m join participant p on m.room=p.room where p.user=? order by m.id desc limit 500",(uid,))[::-1],
         alerts=rows("select * from alert where user=? order by id desc limit 200",(uid,)))
 
@@ -109,6 +113,14 @@ def change(db,me,data):
         db.execute("delete from session where user=?",(target,))
     elif action=="seen":
         db.execute("update alert set seen=1 where user=? and id=?",(uid,data["id"]))
+    elif action=="read-room":
+        room=data["room"];can_chat(room)
+        last=data["last"]
+        require(db.execute("select 1 from message where room=? and id=?",(room,last)).fetchone())
+        db.execute("insert into read_marker values(?,?,?) on conflict(room,user) do update set last=max(last,excluded.last)",(room,uid,last))
+    elif action=="revoke-invite":
+        require(admin)
+        db.execute("delete from invite where hash=? and role!='owner' and (role!='admin' or ?='owner')",(field(data,"id"),me["role"]))
     elif action=="revoke-invites":
         require(admin)
         db.execute("delete from invite where role not in ('owner','admin')" if me["role"]=="admin" else "delete from invite where role!='owner'")
@@ -234,6 +246,7 @@ class Handler(BaseHTTPRequestHandler):
                         result=[dict(r) for r in db.execute("select * from message where room=? and id<? and instr(lower(body),lower(?))>0 order by id desc limit 100",(room,before,q.get("q",[""])[0]))][::-1]
                     elif not post and route=="/state": result=state(db,me)
                     elif post and route=="/op":
+                        require(data.get("expectedUser",me["id"])==me["id"],409,"Активная учётная запись изменилась")
                         key=field(data,"key",100)
                         cached=db.execute("select result from operation where user=? and key=?",(me["id"],key)).fetchone()
                         if cached:result=json.loads(cached[0])
@@ -243,7 +256,7 @@ class Handler(BaseHTTPRequestHandler):
                     else: raise Problem(404,"Не найдено")
             self.send(200,json.dumps(result).encode(),cookie=cookie)
         except Problem as e:self.send(e.status,json.dumps({"error":e.detail}).encode())
-        except (ValueError,TypeError,KeyError,sqlite3.InterfaceError):self.send(400,b'{"error":"Invalid input"}')
+        except (ValueError,TypeError,KeyError,OverflowError,sqlite3.ProgrammingError,sqlite3.InterfaceError):self.send(400,b'{"error":"Invalid input"}')
     def do_GET(self): self.handle_api(False)
     def do_POST(self): self.handle_api(True)
 

@@ -65,6 +65,16 @@ with tempfile.TemporaryDirectory() as folder:
         op(b,action="mute",room=room,enabled=True)
         before=len(call(b,"/state")["alerts"]);op(a,action="message",room=room,body="Muted")
         assert len(call(b,"/state")["alerts"])==before
+        denied(403,lambda:op(c,action="read-room",room=room,last=1))
+        unread=next(r for r in call(a,"/state")["rooms"] if r["id"]==room)
+        assert unread["unread"]==1
+        last=call(a,f"/history?room={room}")[-1]["id"]
+        op(a,action="read-room",room=room,last=last)
+        assert next(r for r in call(a,"/state")["rooms"] if r["id"]==room)["unread"]==0
+        unused=op(a,action="invite",role="guest")["invite"]
+        invitation=call(a,"/state")["invites"][0]
+        op(a,action="revoke-invite",id=invitation["id"])
+        denied(403,lambda:call(client(),"/join",dict(name="D",token=unused)))
         op(a,action="deactivate",user=bid);denied(401,lambda:call(b,"/state"))
         print("PASS · invitations, assignments, notifications, revisions, retry, private room, revocation")
     finally:process.terminate();process.wait()

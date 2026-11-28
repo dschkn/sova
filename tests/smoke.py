@@ -64,7 +64,7 @@ with tempfile.TemporaryDirectory() as directory:
     }
     Path(directory, "user.js").write_text("".join(
         f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items()))
-    flags = [] if platform.system() == "Darwin" else ["-headless"]
+    flags = ["-headless"]
     process = subprocess.Popen([sys.argv[1], *flags, "-no-remote", "-profile", directory,
                                 "-marionette", "--remote-allow-system-access"],
                                env=os.environ.copy())

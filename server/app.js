@@ -8,17 +8,40 @@ async function api(path,payload){const r=await fetch(path,payload?{method:"POST"
 const queueKey=()=> "sova.pending."+data.me.id;
 function queue(){return JSON.parse(localStorage.getItem(queueKey())||"[]");}
 async function flush(){
- if(!data || !queue().length || busy)return;
- if(navigator.locks)return navigator.locks.request(queueKey(),()=>flushLocked());
- return flushLocked();
+ if(busy||!data)return;
+ busy=true;
+ const owner=data.me.id,key=queueKey();
+ try{
+   await navigator.locks.request(key,async()=>{
+     let items=JSON.parse(localStorage.getItem(key)||"[]");
+     while(items.length && data?.me.id===owner){
+       const item=items[0];
+       await api("/op",{...item,expectedUser:owner});
+       items.shift();
+       localStorage.setItem(key,JSON.stringify(items));
+     }
+   });
+   notice.textContent="";
+ }catch(e){
+   notice.textContent=e.message+" · Изменения ожидают отправки";
+   if([400,403,409].includes(e.status))notice.append(button("Разобрать изменение",async()=>{
+     await navigator.locks.request(key,()=>{
+       const items=JSON.parse(localStorage.getItem(key)||"[]");
+       if(items.length&&confirm("Отменить изменение «"+items[0].action+"»?"))localStorage.setItem(key,JSON.stringify(items.slice(1)));
+     });
+     await refresh(true);
+   }));
+ }finally{busy=false;}
 }
-async function flushLocked(){
- if(busy||!data)return;busy=true;
- try{let q=queue();while(q.length){const sent=q[0].key;await api("/op",q[0]);q=queue().filter(item=>item.key!==sent);localStorage.setItem(queueKey(),JSON.stringify(q));}notice.textContent="";}
- catch(e){notice.textContent=e.message+" · В очереди: "+queue().length;if(e.status===409)notice.append(button("Снять конфликт с очереди",async()=>{if(confirm("Отменить локальную правку?")){localStorage.setItem(queueKey(),JSON.stringify(queue().slice(1)));await refresh(true);}}));}
- finally{busy=false;}
+async function op(fields){
+ const key=queueKey();
+ await navigator.locks.request(key,()=>{
+   const items=JSON.parse(localStorage.getItem(key)||"[]");
+   items.push({...fields,key:crypto.randomUUID()});
+   localStorage.setItem(key,JSON.stringify(items));
+ });
+ await flush();await refresh(true);
 }
-async function op(fields){localStorage.setItem(queueKey(),JSON.stringify([...queue(),{...fields,key:crypto.randomUUID()}]));await flush();await refresh(true);}
 function form(parent,fields,label,fn){const f=node("form"),submit=node("button",label);f.append(...fields,submit);f.onsubmit=async e=>{e.preventDefault();submit.disabled=true;try{await fn();}catch(err){notice.textContent=err.message;}finally{submit.disabled=false;}};parent.append(f);}
 function login(){
  main.replaceChildren(node("h1","Вход по приглашению"));const name=input("Ваше имя"),token=input("Одноразовый код","password");
@@ -30,7 +53,7 @@ function render(){
  const page=location.hash.slice(1)||"chat",name=id=>data.members.find(m=>m.id===id)?.name||"Участник";
  main.replaceChildren(node("h1",({team:"Команда",board:"Командные задачи",alerts:"Уведомления",chat:"Чаты"})[page]||"Чаты"));
  if(page==="team"){
-   if(["admin","owner"].includes(data.me.role))main.append(button("Отозвать приглашения",()=>confirm("Отозвать выданные приглашения?")&&op({action:"revoke-invites"})));
+   for(const invite of data.invites||[]){const row=node("article","Приглашение · "+invite.role+" · до "+new Date(invite.expires*1000).toLocaleString());if(data.me.role==="owner"||invite.role!=="admin")row.append(button("Отозвать приглашение",()=>op({action:"revoke-invite",id:invite.id})));main.append(row);}
    for(const m of data.members){const row=node("article",m.name+" · "+m.role);if(data.me.role==="owner" && m.id!==data.me.id)row.append(button("Отозвать доступ",()=>confirm("Отозвать доступ?")&&op({action:"deactivate",user:m.id})));main.append(row);}
    if(["owner","admin"].includes(data.me.role)){const role=select([["member","Сотрудник"],["guest","Гость"],...(data.me.role==="owner"?[["admin","Администратор"]]:[])],"member");
    form(main,[role],"Создать приглашение",async()=>{const v=await api("/op",{action:"invite",role:role.value,key:crypto.randomUUID()});const link=input("Ссылка приглашения");link.readOnly=true;link.value=location.origin+"/#invite="+v.invite;main.append(link);link.select();});}
@@ -48,7 +71,7 @@ function render(){
    const visibleRooms=data.rooms.filter(r=>showArchived||!data.archived.some(a=>a.room===r.id));
    if(!visibleRooms.some(r=>r.id===room))room=visibleRooms[0]?.id;
    main.append(button(showArchived?"Скрыть архив":"Показать архив",()=>{showArchived=!showArchived;render();}));
-   const rooms=select(visibleRooms.map(r=>[r.id,r.name]),room);rooms.onchange=()=>{room=Number(rooms.value);reply=null;older=[];render();};main.append(rooms);
+   const rooms=select(visibleRooms.map(r=>[r.id,r.name+(r.unread?" · "+r.unread+" непрочит.":"")]),room);rooms.onchange=()=>{room=Number(rooms.value);reply=null;older=[];render();};main.append(rooms);
    if(room){for(const [action,rows,on,off] of [["mute",data.muted,"Включить уведомления","Без звука"],["archive",data.archived,"Из архива","В архив"]]){
      const enabled=rows.some(r=>r.room===room);main.append(button(enabled?on:off,()=>op({action,room,enabled:!enabled})));}
      if(["admin","owner"].includes(data.me.role))main.append(button("Переименовать",()=>{const name=prompt("Название");if(name)return op({action:"rename",room,name});}));
@@ -58,6 +81,8 @@ function render(){
    function historyList(){list.replaceChildren();for(const m of Array.from(new Map([...older,...data.messages].map(m=>[m.id,m])).values()).sort((a,b)=>a.id-b.id).filter(m=>m.room===room && m.body.toLowerCase().includes(query.toLowerCase()))){const row=node("article",name(m.user)+" · "+m.body);row.append(node("time",new Date(m.created*1000).toLocaleString()+(m.reply?" · Ответ #"+m.reply:"")),button("Ответить",()=>{reply=m.id;render();}));if(data.me.role!=="guest")row.append(button("В задачу",()=>{if(confirm("Опубликовать текст сообщения на общей доске команды?")){edit={title:m.body.slice(0,300)};location.hash="board";}}));if(m.user===data.me.id)row.append(button("Править",()=>{const body=prompt("Сообщение",m.body);if(body)return op({action:"edit-message",id:m.id,body});}),button("Удалить",()=>confirm("Удалить сообщение?")&&op({action:"delete-message",id:m.id})));list.append(row);}}
    main.append(button("Найти в истории",async()=>{older=await api("/history?"+new URLSearchParams({room,q:query}));historyList();}),button("Ранее",async()=>{const ids=[...older,...data.messages].filter(m=>m.room===room).map(m=>m.id);const params={room,q:query};if(ids.length)params.before=Math.min(...ids);older=[...await api("/history?"+new URLSearchParams(params)),...older];historyList();}));
    historyList();search.oninput=()=>{query=search.value;historyList();};
+   const latest=data.messages.filter(m=>m.room===room).at(-1);
+   if(latest&&data.rooms.find(r=>r.id===room)?.unread)main.append(button("Отметить прочитанным",()=>op({action:"read-room",room,last:latest.id})));
    if(room)files(main,{room});
    const body=input(reply?"Ответ #"+reply:"Сообщение");form(main,[body],"Отправить",async()=>{const message={action:"message",body:body.value,room,reply};reply=null;await op(message);});
    if(data.me.role!=="guest"){const title=input("Название диалога"),people=select(data.members.filter(m=>m.id!==data.me.id).map(m=>[m.id,m.name]),"");people.multiple=true;form(main,[title,people],"Приватный чат",()=>op({action:"room",name:title.value,people:Array.from(people.selectedOptions,o=>Number(o.value))}));}
