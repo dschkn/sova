@@ -6,7 +6,7 @@ let todo=new CalTodo();todo.title="QA regression";todo.calendar=calendar;todo.du
 const stored=await calendar.addItem(todo);
 const pause=()=>new Promise(r=>setTimeout(r,100));
 async function until(test){for(let n=0;n<50;n++){if(await test())return;await pause();}throw Error("Timeout: "+test);}
-d.querySelector('#sova-launch').click();
+d.querySelector('#tasksButton').click();
 const card=()=> Array.from(d.querySelectorAll('#sova-columns article')).find(a=>a.textContent.includes(todo.title));
 await until(card);
 const stages=[];

@@ -13,8 +13,8 @@ path = app / "Info.plist"
 info = plistlib.loads(path.read_bytes())
 info.update(CFBundleName="Sova", CFBundleDisplayName="Sova",
             CFBundleExecutable="sova", CFBundleIdentifier="ru.dschkn.sova",
-            CFBundleGetInfoString="Sova 0.1.0 · Thunderbird 153.8 ESR",
-            CFBundleVersion="1", CFBundleShortVersionString="0.1.0",
+            CFBundleGetInfoString="Sova 0.2.1 Preview · Thunderbird 153.8 ESR",
+            CFBundleVersion="21", CFBundleShortVersionString="0.2.1",
             CFBundleIconFile="Sova.icns", LSMinimumSystemVersion="11.0",
             NSContactsUsageDescription="Доступ к контактам для адресной книги Sova.")
 info.pop("SMPrivilegedExecutables", None)
