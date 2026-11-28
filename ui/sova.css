@@ -1,40 +1,26 @@
-/* SPDX-License-Identifier: MPL-2.0 */
-:root { --sova-ink: #192e2b; --sova-lime: #d4f59c; --sova-line: #d6dfd9; }
-#spacesToolbar { background: #193832 !important; color: #eff6ed; }
-#spacesToolbar .spaces-toolbar-button { color: #d8e6de; border-radius: 10px; }
-#spacesToolbar .spaces-toolbar-button.current { background: var(--sova-lime) !important; color: #193832 !important; }
-#sova-launch { margin: 4px auto; width: 34px; height: 34px; border: 1px solid #77978c; border-radius: 10px; color: #e0f2d7; background: transparent; cursor: pointer; font-size: 19px; }
-#sova-launch:hover { background: #38594c; }
-@media (prefers-color-scheme: light) {
-  #folderPane, #calendar-panel, #calendar-task-box { background-color: #f1f5ee; }
-  #unifiedToolbar { background-color: #f5f7f1; }
-}
-#sova-board { box-sizing: border-box; width: min(1140px, 95vw); max-width: 95vw; max-height: 90vh; padding: 0 28px 28px; border: 1px solid var(--sova-line); border-radius: 22px; box-shadow: 0 24px 90px #162c3445; background: #f5f7f2; color: var(--sova-ink); color-scheme: light; font: 14px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
-#sova-board::backdrop { background: #142b2b65; }
-#sova-board header, #sova-board .board-heading, #sova-board .board-tools, #sova-board h2 { display: flex; align-items: center; gap: 12px; }
-#sova-board header, #sova-board .board-heading { justify-content: space-between; }
-#sova-board header { padding: 14px 0; border-bottom: 1px solid var(--sova-line); }
-#sova-board .wordmark { font: 650 24px Georgia, serif; letter-spacing: -.06em; }
-#sova-board .board-heading { margin: 26px 0 20px; }
-#sova-date { margin: 0 0 5px; color: #556c61; text-transform: capitalize; }
-#sova-title { margin: 0; font-size: clamp(26px, 3.1vw, 42px); letter-spacing: -.055em; font-weight: 600; }
-#sova-board :is(button,select,input) { font: inherit; color: inherit; }
-#sova-board :is(button,select,input):focus-visible, #sova-launch:focus-visible { outline: 3px solid #60805b; outline-offset: 2px; }
-#sova-board :is(button,select,input) { border: 1px solid #cbd7cd; border-radius: 9px; background: white; padding: 8px 12px; }
-#sova-board button { cursor: pointer; }
-#sova-board button:disabled { opacity: .55; cursor: default; }
-#sova-board .primary { background: var(--sova-ink); color: white; border-color: var(--sova-ink); }
-#sova-board #sova-close { border: 0; font-size: 22px; background: transparent; }
-#sova-board .board-tools { flex-wrap: wrap; }
-#sova-message { color: #914223; }
-#sova-columns { display: grid; grid-auto-columns: minmax(180px,1fr); grid-auto-flow: column; gap: 12px; overflow-x: auto; }
-#sova-columns section { min-height: 230px; padding: 14px; background: #e9eee8; border-radius: 15px; }
-#sova-columns h2 { font: 600 15px system-ui; margin: 0 0 14px; }
-#sova-columns h2::before { content: ''; width: 9px; height: 9px; border-radius: 50%; background: #92a49e; }
-#sova-columns [data-stage="IN-PROCESS"] h2::before { background: #d0985a; }
-#sova-columns [data-stage="COMPLETED"] h2::before { background: #54845b; }
-#sova-columns h2 span { margin-left: auto; background: white; border-radius: 8px; padding: 2px 7px; font-size: 12px; }
-#sova-columns article { display: grid; gap: 8px; margin-bottom: 8px; padding: 14px; background: white; border: 1px solid #d7e0d8; border-radius: 12px; }
-#sova-columns small, #sova-columns time, #sova-columns section > p { color: #5d7065; font-size: 12px; }
-#sova-columns article .card-title { text-align: left; overflow-wrap: anywhere; border: 0; border-radius: 0; padding: 0; font-weight: 600; }
-#sova-columns article select { justify-self: start; padding: 4px 6px; background: #f1f5ed; font-size: 12px; }
+:root {--sv-bg:#f7f8f4;--sv-panel:#edf0e9;--sv-surface:white;--sv-line:#bdc6b9;--sv-text:#20261f;--sv-muted:#52604e;--sv-accent:#587129}
+@media(prefers-color-scheme:dark){:root{--sv-bg:#080B0A;--sv-panel:#1F2121;--sv-surface:#161817;--sv-line:#343936;--sv-text:#EFF1EE;--sv-muted:#aab3ac;--sv-accent:#C8DC8C}}
+#spacesToolbar,#unifiedToolbar,#folderPane,#calendar-panel,#threadPaneHeader,#composeToolbar2,#booksPane,#categories {background-color:var(--sv-panel)!important;color:var(--sv-text)}
+#spacesToolbar .spaces-toolbar-button{border-radius:2px} #spacesToolbar .current{box-shadow:inset 2px 0 var(--sv-accent)}
+#calendar-task-box > :not(#sova-board):not(#calendar-deactivated-notification-location-tasks){display:none!important}
+#sova-board {flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;overflow:hidden;background:var(--sv-bg);color:var(--sv-text);font:13px system-ui,sans-serif}
+#sova-board header,.workarea{display:flex;align-items:center;gap:6px} #sova-board header{background:var(--sv-panel);border-bottom:1px solid var(--sv-line);padding:6px;flex-wrap:wrap}
+#sova-board h1,#sova-board h2{font:600 15px system-ui;margin:4px}
+#sova-board :is(button,select,input),.sova-space{background:var(--sv-surface);color:var(--sv-text);border:1px solid var(--sv-line);border-radius:3px;padding:4px 7px;font:inherit}
+#sova-board :focus-visible,.sova-space:focus-visible{outline:2px solid var(--sv-accent);outline-offset:-2px}
+#sova-message:empty{display:none} #sova-message{padding:5px;margin:0}
+#sova-board .workarea{flex:1;min-width:0;min-height:0;align-items:stretch;gap:0}
+#sova-columns{display:flex;overflow:auto;flex:1;min-width:0;align-items:stretch}
+#sova-columns section{flex:1 0 232px;border-right:1px solid var(--sv-line);padding:6px;overflow-y:auto}
+#sova-columns h2{display:flex;justify-content:space-between;border-bottom:1px solid var(--sv-line);padding-bottom:6px}
+#sova-columns article{background:var(--sv-surface);border:1px solid var(--sv-line);border-radius:2px;padding:7px;display:grid;gap:4px;margin:5px 0;content-visibility:auto;contain-intrinsic-size:auto 90px}
+#sova-columns article .card-title{background:none;border:0;text-align:start;padding:0;font-weight:600;overflow-wrap:anywhere}
+#sova-columns small,#sova-columns time{color:var(--sv-muted)} #sova-columns select{justify-self:start} #sova-inspector{padding:10px;width:min(320px,42%);box-sizing:border-box;overflow:auto;border-left:1px solid var(--sv-line);background:var(--sv-panel);overflow-wrap:anywhere}
+#sova-inspector button{margin:2px}.sova-space{font-size:12px;cursor:pointer}
+
+#spacesToolbar .sova-space{display:grid;place-items:center;align-self:center;inline-size:32px;block-size:30px;background:transparent;color:var(--sv-text);padding:5px;border:0}
+#spacesToolbar .sova-space:hover{background:var(--sv-line)}
+.sova-space svg{inline-size:18px;block-size:18px;fill:none;stroke:currentColor;stroke-width:1.6;pointer-events:none}
+:root{--layout-background-0:var(--sv-bg);--layout-background-1:var(--sv-surface);--layout-background-2:var(--sv-panel);--color-text-base:var(--sv-text);--focus-outline-color:var(--sv-accent)}
+#spacesToolbar .current{background-color:var(--sv-accent)!important;color:var(--sv-bg)!important}
+#contributeDesc{display:none}
