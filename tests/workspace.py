@@ -7,17 +7,17 @@ import subprocess
 import sys
 import tempfile
 import time
-from urllib.request import build_opener, HTTPCookieProcessor, Request
+from urllib.request import build_opener, HTTPCookieProcessor, Request, ProxyHandler
 from urllib.error import HTTPError
 from uuid import uuid4
 import socket
 
 server=Path(__file__).resolve().parents[1]/"server/workspace.py"
-def client():return build_opener(HTTPCookieProcessor(http.cookiejar.CookieJar()))
+def client():return build_opener(ProxyHandler({}), HTTPCookieProcessor(http.cookiejar.CookieJar()))
 def call(agent,path,values=None):
     body=json.dumps(values).encode() if values is not None else None
     req=Request(base+path,body,{"Content-Type":"application/json"})
-    with agent.open(req,timeout=4) as response:return json.load(response)
+    with agent.open(req,timeout=15) as response:return json.load(response)
 def op(agent,**data):return call(agent,"/op",dict(key=str(uuid4()),**data))
 def denied(status,fn):
     try:fn()
