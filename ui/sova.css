@@ -17,3 +17,10 @@
 #sova-columns article .card-title{background:none;border:0;text-align:start;padding:0;font-weight:600;overflow-wrap:anywhere}
 #sova-columns small,#sova-columns time{color:var(--sv-muted)} #sova-columns select{justify-self:start} #sova-inspector{padding:10px;width:min(320px,42%);box-sizing:border-box;overflow:auto;border-left:1px solid var(--sv-line);background:var(--sv-panel);overflow-wrap:anywhere}
 #sova-inspector button{margin:2px}.sova-space{font-size:12px;cursor:pointer}
+
+#spacesToolbar .sova-space{display:grid;place-items:center;align-self:center;inline-size:32px;block-size:30px;background:transparent;color:var(--sv-text);padding:5px;border:0}
+#spacesToolbar .sova-space:hover{background:var(--sv-line)}
+.sova-space svg{inline-size:18px;block-size:18px;fill:none;stroke:currentColor;stroke-width:1.6;pointer-events:none}
+:root{--layout-background-0:var(--sv-bg);--layout-background-1:var(--sv-surface);--layout-background-2:var(--sv-panel);--color-text-base:var(--sv-text);--focus-outline-color:var(--sv-accent)}
+#spacesToolbar .current{background-color:var(--sv-accent)!important;color:var(--sv-bg)!important}
+#contributeDesc{display:none}
