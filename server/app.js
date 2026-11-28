@@ -1,5 +1,5 @@
 const main=document.querySelector("main"), notice=document.querySelector("#notice");
-let data,room=1,reply=null,edit=null,query="",busy=false;
+let data,room=1,reply=null,older=[],edit=null,mine=false,showArchived=false,query="",busy=false;
 const node=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
 const button=(text,fn)=>{const b=node("button",text);b.type="button";b.onclick=()=>Promise.resolve(fn()).catch(e=>notice.textContent=e.message);return b;};
 const input=(label,type="text")=>{const n=node("input");n.type=type;n.placeholder=label;n.setAttribute("aria-label",label);return n;};
@@ -8,8 +8,13 @@ async function api(path,payload){const r=await fetch(path,payload?{method:"POST"
 const queueKey=()=> "sova.pending."+data.me.id;
 function queue(){return JSON.parse(localStorage.getItem(queueKey())||"[]");}
 async function flush(){
+ if(!data || !queue().length || busy)return;
+ if(navigator.locks)return navigator.locks.request(queueKey(),()=>flushLocked());
+ return flushLocked();
+}
+async function flushLocked(){
  if(busy||!data)return;busy=true;
- try{let q=queue();while(q.length){await api("/op",q[0]);q=queue();q.shift();localStorage.setItem(queueKey(),JSON.stringify(q));}notice.textContent="";}
+ try{let q=queue();while(q.length){const sent=q[0].key;await api("/op",q[0]);q=queue().filter(item=>item.key!==sent);localStorage.setItem(queueKey(),JSON.stringify(q));}notice.textContent="";}
  catch(e){notice.textContent=e.message+" · В очереди: "+queue().length;if(e.status===409)notice.append(button("Снять конфликт с очереди",async()=>{if(confirm("Отменить локальную правку?")){localStorage.setItem(queueKey(),JSON.stringify(queue().slice(1)));await refresh(true);}}));}
  finally{busy=false;}
 }
@@ -25,6 +30,7 @@ function render(){
  const page=location.hash.slice(1)||"chat",name=id=>data.members.find(m=>m.id===id)?.name||"Участник";
  main.replaceChildren(node("h1",({team:"Команда",board:"Командные задачи",alerts:"Уведомления",chat:"Чаты"})[page]||"Чаты"));
  if(page==="team"){
+   if(["admin","owner"].includes(data.me.role))main.append(button("Отозвать приглашения",()=>confirm("Отозвать выданные приглашения?")&&op({action:"revoke-invites"})));
    for(const m of data.members){const row=node("article",m.name+" · "+m.role);if(data.me.role==="owner" && m.id!==data.me.id)row.append(button("Отозвать доступ",()=>confirm("Отозвать доступ?")&&op({action:"deactivate",user:m.id})));main.append(row);}
    if(["owner","admin"].includes(data.me.role)){const role=select([["member","Сотрудник"],["guest","Гость"],...(data.me.role==="owner"?[["admin","Администратор"]]:[])],"member");
    form(main,[role],"Создать приглашение",async()=>{const v=await api("/op",{action:"invite",role:role.value,key:crypto.randomUUID()});const link=input("Ссылка приглашения");link.readOnly=true;link.value=location.origin+"/#invite="+v.invite;main.append(link);link.select();});}
@@ -32,20 +38,57 @@ function render(){
    const t=edit||{},title=input("Название"),due=input("Срок","date"),who=select([["","Без исполнителя"],...data.members.map(m=>[m.id,m.name])],t.assignee||""),stage=select(data.stages.map(s=>[s,s]),t.stage||"Inbox");
    title.value=t.title||"";due.value=t.due||"";
    if(data.me.role!=="guest")form(main,[title,due,who,stage],edit?"Сохранить":"Добавить",async()=>{const fields={action:"task",id:t.id,revision:t.revision,title:title.value,due:due.value,assignee:Number(who.value),stage:stage.value};edit=null;await op(fields);});
+   if(edit?.id)taskDetails(main,edit);
+   main.append(button(mine?"Показать все":"Мои задачи",()=>{mine=!mine;render();}));
    const lanes=node("div");lanes.className="lanes";main.append(lanes);
-   for(const status of data.stages){const lane=node("section");lane.append(node("h2",status));lanes.append(lane);for(const task of data.tasks.filter(t=>t.stage===status)){const row=node("article",task.title);row.append(node("time",[task.due,task.assignee&&name(task.assignee)].filter(Boolean).join(" · ")));if(data.me.role!=="guest")row.append(button("Изменить",()=>{edit=task;render();}));lane.append(row);}}
+   for(const status of data.stages){const lane=node("section");lane.append(node("h2",status));lanes.append(lane);for(const task of data.tasks.filter(t=>t.stage===status && (!mine||t.assignee===data.me.id))){const row=node("article",task.title);row.append(node("time",[task.due,task.assignee&&name(task.assignee)].filter(Boolean).join(" · ")));row.append(button("Открыть",()=>{edit=task;render();}));lane.append(row);}}
  }else if(page==="alerts"){
    for(const a of data.alerts){const row=node("article",a.body);row.append(button(a.seen?"Открыть":"Прочитать",async()=>{await op({action:"seen",id:a.id});if(a.kind==="room")room=a.target;else edit=data.tasks.find(t=>t.id===a.target);location.hash=a.kind==="room"?"chat":"board";}));main.append(row);}
  }else{
-   const rooms=select(data.rooms.map(r=>[r.id,r.name]),room);rooms.onchange=()=>{room=Number(rooms.value);reply=null;render();};main.append(rooms);
+   const visibleRooms=data.rooms.filter(r=>showArchived||!data.archived.some(a=>a.room===r.id));
+   if(!visibleRooms.some(r=>r.id===room))room=visibleRooms[0]?.id;
+   main.append(button(showArchived?"Скрыть архив":"Показать архив",()=>{showArchived=!showArchived;render();}));
+   const rooms=select(visibleRooms.map(r=>[r.id,r.name]),room);rooms.onchange=()=>{room=Number(rooms.value);reply=null;older=[];render();};main.append(rooms);
+   if(room){for(const [action,rows,on,off] of [["mute",data.muted,"Включить уведомления","Без звука"],["archive",data.archived,"Из архива","В архив"]]){
+     const enabled=rows.some(r=>r.room===room);main.append(button(enabled?on:off,()=>op({action,room,enabled:!enabled})));}
+     if(["admin","owner"].includes(data.me.role))main.append(button("Переименовать",()=>{const name=prompt("Название");if(name)return op({action:"rename",room,name});}));
+   }
    const search=input("Поиск сообщений");search.value=query;main.append(search);
    const list=node("div");main.append(list);
-   function historyList(){list.replaceChildren();for(const m of data.messages.filter(m=>m.room===room && m.body.toLowerCase().includes(query.toLowerCase()))){const row=node("article",name(m.user)+" · "+m.body);row.append(node("time",new Date(m.created*1000).toLocaleString()+(m.reply?" · Ответ #"+m.reply:"")),button("Ответить",()=>{reply=m.id;render();}));if(data.me.role!=="guest")row.append(button("В задачу",()=>{if(confirm("Опубликовать текст сообщения на общей доске команды?")){edit={title:m.body.slice(0,300)};location.hash="board";}}));list.append(row);}}
+   function historyList(){list.replaceChildren();for(const m of Array.from(new Map([...older,...data.messages].map(m=>[m.id,m])).values()).sort((a,b)=>a.id-b.id).filter(m=>m.room===room && m.body.toLowerCase().includes(query.toLowerCase()))){const row=node("article",name(m.user)+" · "+m.body);row.append(node("time",new Date(m.created*1000).toLocaleString()+(m.reply?" · Ответ #"+m.reply:"")),button("Ответить",()=>{reply=m.id;render();}));if(data.me.role!=="guest")row.append(button("В задачу",()=>{if(confirm("Опубликовать текст сообщения на общей доске команды?")){edit={title:m.body.slice(0,300)};location.hash="board";}}));if(m.user===data.me.id)row.append(button("Править",()=>{const body=prompt("Сообщение",m.body);if(body)return op({action:"edit-message",id:m.id,body});}),button("Удалить",()=>confirm("Удалить сообщение?")&&op({action:"delete-message",id:m.id})));list.append(row);}}
+   main.append(button("Найти в истории",async()=>{older=await api("/history?"+new URLSearchParams({room,q:query}));historyList();}),button("Ранее",async()=>{const ids=[...older,...data.messages].filter(m=>m.room===room).map(m=>m.id);const params={room,q:query};if(ids.length)params.before=Math.min(...ids);older=[...await api("/history?"+new URLSearchParams(params)),...older];historyList();}));
    historyList();search.oninput=()=>{query=search.value;historyList();};
+   if(room)files(main,{room});
    const body=input(reply?"Ответ #"+reply:"Сообщение");form(main,[body],"Отправить",async()=>{const message={action:"message",body:body.value,room,reply};reply=null;await op(message);});
    if(data.me.role!=="guest"){const title=input("Название диалога"),people=select(data.members.filter(m=>m.id!==data.me.id).map(m=>[m.id,m.name]),"");people.multiple=true;form(main,[title,people],"Приватный чат",()=>op({action:"room",name:title.value,people:Array.from(people.selectedOptions,o=>Number(o.value))}));}
  }
 }
-async function refresh(force=false){try{const fresh=await api("/state");const changed=JSON.stringify(data)!==JSON.stringify(fresh);if(!force && main.querySelector("form :focus"))return;data=fresh;if(force||changed)render();}catch(e){if(e.status===401){data=null;main.replaceChildren();login();}else notice.textContent="Сервер недоступен";}}
+async function refresh(force=false){try{const fresh=await api("/state");const changed=JSON.stringify(data)!==JSON.stringify(fresh);if(!force && main.querySelector("form :focus"))return;if(data && data.me.id!==fresh.me.id){older=[];edit=null;localStorage.removeItem(queueKey());}
+ data=fresh;if(force||changed){try{localStorage.setItem("sova.snapshot",JSON.stringify(fresh));}catch{}render();}}catch(e){if(e.status===401){if(data)localStorage.removeItem(queueKey());localStorage.removeItem("sova.snapshot");older=[];edit=null;data=null;main.replaceChildren();login();}else {if(!data){try{data=JSON.parse(localStorage.getItem("sova.snapshot"));}catch{}}
+ if(data && force)render();notice.textContent="Офлайн · изменения останутся в очереди";}}}
 window.onhashchange=render;window.ononline=async()=>{await flush();await refresh(true);};
 refresh(true).then(flush);setInterval(async()=>{if(!document.hidden && data){if(queue().length)await flush();await refresh();}},5000);
+function files(parent,scope) {
+ for(const file of data.files.filter(f=>Object.entries(scope).every(([k,v])=>f[k]===v))){
+   const link=node("a",file.name);link.href="/download/"+file.id;link.download=file.name;parent.append(link,node("br"));
+ }
+ const picker=input("Вложение до 1 МБ","file");
+ picker.onchange=async()=>{const f=picker.files[0];if(!f)return;if(f.size>1048576||!f.size){notice.textContent="Выберите файл от 1 байта до 1 МБ";return;}
+   try{const bytes=new Uint8Array(await f.arrayBuffer());let text="";for(const b of bytes)text+=String.fromCharCode(b);
+     await op({action:"file",...scope,name:f.name,content:btoa(text)});}catch(e){notice.textContent=e.message;}};
+ parent.append(picker);
+}
+function taskDetails(parent,t){
+ const scope={task:t.id};const section=node("aside");parent.append(section);
+ section.append(node("h2",t.title),button("Закрыть",()=>{edit=null;render();}));
+ const watching=data.watching.some(w=>w.task===t.id);
+ section.append(button(watching?"Перестать наблюдать":"Наблюдать",()=>op({action:"watch",...scope,enabled:!watching})));
+ for(const entry of data.checks.filter(i=>i.task===t.id)){const b=input(entry.title,"checkbox");b.checked=Boolean(entry.done);b.disabled=data.me.role==="guest";b.onchange=()=>op({action:"check-done",...scope,id:entry.id,done:b.checked});const label=node("label",entry.title);label.prepend(b);section.append(label,node("br"));}
+ if(data.me.role!=="guest"){const title=input("Пункт чек-листа");form(section,[title],"Добавить пункт",()=>op({action:"check",...scope,title:title.value}));}
+ for(const c of data.comments.filter(i=>i.task===t.id))section.append(node("article",(data.members.find(u=>u.id===c.user)?.name||"Участник")+" · "+c.body));
+ const body=input("Комментарий или @имя");form(section,[body],"Комментарий",()=>op({action:"comment",...scope,body:body.value}));
+ files(section,scope);
+ for(const h of data.activity.filter(i=>i.task===t.id))section.append(node("time",new Date(h.created*1000).toLocaleString()+" · "+h.stage));
+}
+
+if("serviceWorker" in navigator)navigator.serviceWorker.register("/sw.js").catch(()=>{});

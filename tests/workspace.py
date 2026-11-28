@@ -51,6 +51,20 @@ with tempfile.TemporaryDirectory() as folder:
         assert call(a,"/state")["messages"][0]["body"]=="Example"
         call(c,"/join",dict(name="C",token=op(a,action="invite",role="guest")["invite"]))
         assert not call(c,"/state")["messages"];denied(403,lambda:op(c,action="message",room=room,body="Example"))
+        denied(403,lambda:call(c,f"/history?room={room}"))
+        assert call(a,f"/history?room={room}&q=Example")[0]["body"]=="Example"
+        op(a,action="comment",task=record["id"],body="@B example")
+        op(b,action="check",task=record["id"],title="Check")
+        check=call(a,"/state")["checks"][0]
+        op(a,action="check-done",task=record["id"],id=check["id"],done=True)
+        assert call(b,"/state")["checks"][0]["done"]==1
+        op(b,action="file",room=room,name="example.txt",content="b2s=")
+        attachment=call(a,"/state")["files"][0]["id"]
+        assert a.open(base+f"/download/{attachment}").read()==b"ok"
+        denied(403,lambda:call(c,f"/download/{attachment}"))
+        op(b,action="mute",room=room,enabled=True)
+        before=len(call(b,"/state")["alerts"]);op(a,action="message",room=room,body="Muted")
+        assert len(call(b,"/state")["alerts"])==before
         op(a,action="deactivate",user=bid);denied(401,lambda:call(b,"/state"))
         print("PASS · invitations, assignments, notifications, revisions, retry, private room, revocation")
     finally:process.terminate();process.wait()

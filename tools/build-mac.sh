@@ -23,3 +23,7 @@ CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -o "$app/Contents/MacO
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
 ditto -c -k --keepParent "$app" "$out/Sova-0.2.1-preview-Intel.zip"
+mkdir "$work/installer"
+ditto "$app" "$work/installer/Sova.app"
+ln -s /Applications "$work/installer/Applications"
+hdiutil create -quiet -format UDZO -volname "Sova 0.2.1 Preview" -srcfolder "$work/installer" "$out/Sova-0.2.1-preview-Intel.dmg"
