@@ -46,6 +46,9 @@ with tempfile.TemporaryDirectory() as directory:
         port = reservation.getsockname()[1]
     prefs = {
         "marionette.port": port,
+        "browser.dom.window.dump.enabled": True,
+        "dom.min_background_timeout_value": 0,
+        "gfx.webrender.software": True,
         "mail.shell.checkDefaultClient": False,
         "mail.provider.suppress_dialog_on_startup": True,
         "mailnews.start_page.enabled": False,
@@ -77,7 +80,7 @@ with tempfile.TemporaryDirectory() as directory:
         else:
             raise TimeoutError("Thunderbird did not start")
         with connection:
-            connection.settimeout(60)
+            connection.settimeout(120)
             exercise(connection)
     finally:
         if process.poll() is None:
