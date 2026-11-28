@@ -1,7 +1,7 @@
 name: Build Sova for Intel Mac
 on: [push, workflow_dispatch]
 permissions:
-  contents: read
+  contents: write
 jobs:
   mac:
     runs-on: macos-15-intel
@@ -14,7 +14,7 @@ jobs:
       - run: ./tools/build-mac.sh
       - name: Verify the packaged application
         run: |
-          ditto -x -k dist/Sova-0.1.0-Intel.zip "$RUNNER_TEMP/check"
+          ditto -x -k dist/Sova-0.2.1-preview-Intel.zip "$RUNNER_TEMP/check"
           app="$RUNNER_TEMP/check/Sova.app"
           codesign --verify --deep --strict "$app"
           "$app/Contents/MacOS/sova" --version
@@ -22,4 +22,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Sova-Intel
-          path: dist/Sova-0.1.0-Intel.zip
+          path: dist/Sova-0.2.1-preview-Intel.zip
+      - name: Check collaboration service
+        run: python3 tests/workspace.py
+      - name: Publish Intel preview
+        if: github.ref == 'refs/heads/feature/sova-v0.2.1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v0.2.1-preview dist/Sova-0.2.1-preview-Intel.zip --target "$GITHUB_SHA" --prerelease --title "Sova 0.2.1 Preview · Intel Mac" --notes-file CHANGELOG.md
