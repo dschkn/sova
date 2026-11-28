@@ -3,7 +3,13 @@ on: [push, workflow_dispatch]
 permissions:
   contents: write
 jobs:
+  workspace:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/workspace.py
   mac:
+    needs: workspace
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
@@ -23,8 +29,6 @@ jobs:
         with:
           name: Sova-Intel
           path: dist/Sova-0.2.1-preview-Intel.zip
-      - name: Check collaboration service
-        run: python3 tests/workspace.py
       - name: Publish Intel preview
         if: github.ref == 'refs/heads/feature/sova-v0.2.1'
         env:

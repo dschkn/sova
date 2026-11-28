@@ -94,6 +94,13 @@ with tempfile.TemporaryDirectory() as folder:
         denied(403,lambda:call(scoped,"/history?room=1"))
         denied(403,lambda:op(scoped,action="comment",task=record["id"],body="Example"))
         denied(403,lambda:call(scoped,f"/download/{attachment}"))
+        with scoped.open(base+"/events",timeout=4) as events:
+            initial=json.loads(events.readline().removeprefix(b"data: "))
+            assert initial["tasks"]==state["tasks"] and not initial["rooms"]
+            events.readline()
+            op(a,action="comment",task=task["id"],body="Discussion")
+            delta=json.loads(events.readline().removeprefix(b"data: "))
+            assert delta["comments"][-1]["body"]=="Discussion" and "rooms" not in delta
         op(scoped,action="comment",task=task["id"],body="Example")
         feed=op(scoped,action="calendar-link")["calendar"]
         path=base+"/calendar/"+feed+".ics"

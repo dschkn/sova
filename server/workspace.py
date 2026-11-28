@@ -8,6 +8,7 @@ from pathlib import Path
 import secrets
 import sqlite3
 import time
+import threading
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -295,7 +296,54 @@ def calendar_export(db,member):
         folded.append(bytes(part))
     return b"\r\n".join(folded)+b"\r\n"
 
+# Wake connected sessions after committed mutations. Each stream reads only
+# its own authorized state. A keepalive also rechecks session expiry.
+changes=threading.Condition()
+generation=0
+
+def signal_change():
+    global generation
+    with changes:
+        generation+=1
+        changes.notify_all()
+
 class Handler(BaseHTTPRequestHandler):
+    def events(self,token):
+        cached={}
+        version=-1
+        started=False
+        try:
+            while True:
+                with changes:
+                    changed=changes.wait_for(lambda:generation!=version,timeout=25)
+                    version=generation
+                with database() as db:
+                    db.execute("begin")
+                    me=db.execute("select m.* from member m join session s on s.user=m.id where s.hash=? and s.expires>? and m.active=1",(token,int(time.time()))).fetchone()
+                    if me:
+                        current=state(db,me) if changed else cached
+                if not me:
+                    if not started:self.send(401,b'{"error":"Session expired"}')
+                    else:
+                        self.wfile.write(b"event: revoked\ndata: {}\n\n");self.wfile.flush()
+                    return
+                if not started:
+                    self.send_response(200)
+                    self.send_header("Content-Type","text/event-stream")
+                    self.send_header("Cache-Control","no-store")
+                    self.send_header("X-Accel-Buffering","no")
+                    self.end_headers()
+                    started=True
+                delta={key:value for key,value in current.items() if cached.get(key)!=value}
+                cached=current
+                if delta:
+                    self.wfile.write(b"data: "+json.dumps(delta).encode()+b"\n\n")
+                elif not changed:
+                    self.wfile.write(b": keepalive\n\n")
+                self.wfile.flush()
+        except (BrokenPipeError,ConnectionResetError,TimeoutError):
+            return
+
     def log_message(self,*args): pass
     def send(self,status,body,mime="application/json",cookie=None):
         self.send_response(status);self.send_header("Content-Type",mime)
@@ -317,6 +365,9 @@ class Handler(BaseHTTPRequestHandler):
                 require(self.headers.get("Content-Type")=="application/json",415,"Требуется JSON")
                 n=int(self.headers.get("Content-Length",0));require(0<n<=1450000,413,"Недопустимый размер")
                 data=json.loads(self.rfile.read(n));require(isinstance(data,dict),400,"Некорректный JSON")
+            if not post and route=="/events":
+                value=SimpleCookie(self.headers.get("Cookie","")).get("sova")
+                return self.events(digest(value.value if value else ""))
             with database() as db:
                 if not post and route.startswith("/calendar/"):
                     token=route.removeprefix("/calendar/").removesuffix(".ics")
@@ -371,7 +422,9 @@ class Handler(BaseHTTPRequestHandler):
                             result=change(db,me,data)
                             if "invite" not in result and "calendar" not in result:db.execute("insert into operation values(?,?,?)",(me["id"],key,json.dumps(result)))
                     else: raise Problem(404,"Не найдено")
+            if post:signal_change()
             self.send(200,json.dumps(result).encode(),cookie=cookie)
+        except (BrokenPipeError,ConnectionResetError):return
         except Problem as e:self.send(e.status,json.dumps({"error":e.detail}).encode())
         except (ValueError,TypeError,KeyError,OverflowError,sqlite3.ProgrammingError,sqlite3.InterfaceError):self.send(400,b'{"error":"Invalid input"}')
     def do_GET(self): self.handle_api(False)

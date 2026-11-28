@@ -98,6 +98,16 @@ function render(){
      }
      for(const task of data.tasks.filter(t=>(t.board||1)===boardId && t.stage===status && (!mine||t.assignee===data.me.id))){const row=node("article",task.title);row.append(node("time",[task.due,task.assignee&&name(task.assignee)].filter(Boolean).join(" · ")));row.append(button("Открыть",()=>{edit=task;render();}));lane.append(row);}}
  }else if(page==="alerts"){
+   if("Notification" in window){
+     const toggle=type=>"sova.notify."+data.me.id+"."+type;
+     for(const [kind,label] of [["room","Чаты"],["task","Задачи"]]){
+       const enabled=localStorage.getItem(toggle(kind))==="1";
+       main.append(button(label+(enabled?" · отключить системные уведомления":" · включить системные уведомления"),async()=>{
+         if(!enabled && await Notification.requestPermission()!=="granted"){notice.textContent="Разрешение на уведомления не получено";return;}
+         localStorage.setItem(toggle(kind),enabled?"0":"1");render();
+       }));
+     }
+   }
    for(const a of data.alerts){const row=node("article",a.body);row.append(button(a.seen?"Открыть":"Прочитать",async()=>{await op({action:"seen",id:a.id});if(a.kind==="room")room=a.target;else edit=data.tasks.find(t=>t.id===a.target);location.hash=a.kind==="room"?"chat":"board";}));main.append(row);}
  }else{
    const visibleRooms=data.rooms.filter(r=>showArchived||!data.archived.some(a=>a.room===r.id));
@@ -120,11 +130,74 @@ function render(){
    if(data.me.role!=="guest"){const title=input("Название диалога"),people=select(data.members.filter(m=>m.id!==data.me.id).map(m=>[m.id,m.name]),"");people.multiple=true;form(main,[title,people],"Приватный чат",()=>op({action:"room",name:title.value,people:Array.from(people.selectedOptions,o=>Number(o.value))}));}
  }
 }
-async function refresh(force=false){try{const fresh=await api("/state");const changed=JSON.stringify(data)!==JSON.stringify(fresh);if(!force && main.querySelector("form :focus"))return;if(data && data.me.id!==fresh.me.id){older=[];edit=null;localStorage.removeItem(queueKey());}
- data=fresh;if(force||changed){try{localStorage.setItem("sova.snapshot",JSON.stringify(fresh));}catch{}render();}}catch(e){if(e.status===401){if(data)localStorage.removeItem(queueKey());localStorage.removeItem("sova.snapshot");older=[];edit=null;data=null;main.replaceChildren();login();}else {if(!data){try{data=JSON.parse(localStorage.getItem("sova.snapshot"));}catch{}}
- if(data && force)render();notice.textContent="Офлайн · изменения останутся в очереди";}}}
-window.onhashchange=render;window.ononline=async()=>{await flush();await refresh(true);};
-refresh(true).then(flush);setInterval(async()=>{if(!document.hidden && data){if(queue().length)await flush();await refresh();}},5000);
+let stream=null,retryTimer,retryDelay=1000,paintPending=false;
+function closeStream(){stream?.close();stream=null;}
+function cache(){try{localStorage.setItem("sova.snapshot",JSON.stringify(data));}catch{}}
+function present(force){
+ if(!force && main.querySelector("input:focus,textarea:focus,select:focus")){paintPending=true;return;}
+ paintPending=false;render();
+}
+main.addEventListener("focusout",()=>setTimeout(()=>{if(paintPending)present(false);},0));
+async function desktopAlerts(alerts){
+ if(!("Notification" in window)||Notification.permission!=="granted"||!data)return;
+ const user=data.me.id;
+ await navigator.locks.request("sova.notice."+user,async()=>{
+   const key="sova.notice.last."+user,previous=Number(localStorage.getItem(key)||0);
+   const latest=alerts.reduce((n,a)=>Math.max(n,a.id),previous);
+   localStorage.setItem(key,String(latest));
+   for(const a of alerts.filter(x=>x.id>previous&&!x.seen)){
+     if(localStorage.getItem("sova.notify."+user+"."+a.kind)!=="1")continue;
+     const notification=new Notification("Sova",{body:"Новое уведомление",tag:"sova-"+user+"-"+a.id});
+     notification.onclick=()=>{window.focus();location.hash="alerts";notification.close();};
+   }
+ });
+}
+function connect(){
+ if(stream||!data||!navigator.onLine)return;
+ const source=new EventSource("/events");stream=source;
+ source.onmessage=e=>{
+   if(source!==stream||!data)return;
+   const delta=JSON.parse(e.data);
+   if(delta.me&&delta.me.id!==data.me.id){closeStream();refresh(true);return;}
+   const changed=Object.entries(delta).some(([k,v])=>JSON.stringify(data[k])!==JSON.stringify(v));
+   if(delta.alerts)desktopAlerts(delta.alerts).catch(()=>{});
+   Object.assign(data,delta);cache();
+   if(changed)present(false);
+   retryDelay=1000;
+   if(queue().length&&!busy)flush();
+ };
+ source.addEventListener("revoked",()=>{closeStream();refresh(true);});
+ source.onerror=()=>{if(stream===source){closeStream();scheduleRetry();}};
+}
+function scheduleRetry(){
+ clearTimeout(retryTimer);
+ if(!navigator.onLine)return;
+ retryTimer=setTimeout(()=>refresh(false),retryDelay);
+ retryDelay=Math.min(retryDelay*2,60000);
+}
+async function refresh(force=false){
+ try{
+   const fresh=await api("/state");
+   if(data && data.me.id!==fresh.me.id){closeStream();older=[];edit=null;localStorage.removeItem(queueKey());}
+   const changed=JSON.stringify(data)!==JSON.stringify(fresh);
+   if(!data)localStorage.setItem("sova.notice.last."+fresh.me.id,String(fresh.alerts[0]?.id||0));
+   data=fresh;cache();if(force||changed)present(force);
+   connect();
+ }catch(e){
+   if(e.status===401){
+     closeStream();clearTimeout(retryTimer);if(data)localStorage.removeItem(queueKey());
+     localStorage.removeItem("sova.snapshot");older=[];edit=null;data=null;main.replaceChildren();login();
+   }else{
+     if(!data){try{data=JSON.parse(localStorage.getItem("sova.snapshot"));}catch{}}
+     if(data && force)present(true);
+     notice.textContent="Офлайн · изменения останутся в очереди";scheduleRetry();
+   }
+ }
+}
+window.onhashchange=render;
+window.onoffline=()=>{closeStream();clearTimeout(retryTimer);};
+window.ononline=async()=>{await refresh(true);await flush();};
+refresh(true).then(flush);
 function files(parent,scope) {
  for(const file of data.files.filter(f=>Object.entries(scope).every(([k,v])=>f[k]===v))){
    const link=node("a",file.name);link.href="/download/"+file.id;link.download=file.name;parent.append(link,node("br"));
