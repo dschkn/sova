@@ -1,5 +1,6 @@
 """Exercise the real calendar backend and Sova controls in a disposable profile."""
 import json
+import platform
 import os
 from pathlib import Path
 import socket
@@ -43,10 +44,27 @@ with tempfile.TemporaryDirectory() as directory:
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
-    Path(directory, "user.js").write_text(f'user_pref("marionette.port", {port});\n')
-    process = subprocess.Popen([sys.argv[1], "-headless", "-no-remote", "-profile", directory,
+    prefs = {
+        "marionette.port": port,
+        "mail.shell.checkDefaultClient": False,
+        "mail.provider.suppress_dialog_on_startup": True,
+        "mailnews.start_page.enabled": False,
+        "calendar.integration.notify": False,
+        "mail.root.none-rel": "[ProfD]Mail",
+        "mail.accountmanager.accounts": "account1",
+        "mail.accountmanager.localfoldersserver": "server1",
+        "mail.account.account1.server": "server1",
+        "mail.server.server1.type": "none",
+        "mail.server.server1.hostname": "Local Folders",
+        "mail.server.server1.userName": "nobody",
+        "mail.server.server1.directory-rel": "[ProfD]Mail/Local Folders",
+    }
+    Path(directory, "user.js").write_text("".join(
+        f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items()))
+    flags = [] if platform.system() == "Darwin" else ["-headless"]
+    process = subprocess.Popen([sys.argv[1], *flags, "-no-remote", "-profile", directory,
                                 "-marionette", "--remote-allow-system-access"],
-                               env={**os.environ, "MOZ_HEADLESS": "1"})
+                               env=os.environ.copy())
     try:
         for _ in range(120):
             if process.poll() is not None:
