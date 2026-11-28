@@ -1,0 +1,25 @@
+name: Build Sova for Intel Mac
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.12'
+          cache: false
+      - run: ./tools/build-mac.sh
+      - name: Verify the packaged application
+        run: |
+          ditto -x -k dist/Sova-0.1.0-Intel.zip "$RUNNER_TEMP/check"
+          app="$RUNNER_TEMP/check/Sova.app"
+          codesign --verify --deep --strict "$app"
+          "$app/Contents/MacOS/sova" --version
+          python3 tests/smoke.py "$app/Contents/MacOS/thunderbird"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sova-Intel
+          path: dist/Sova-0.1.0-Intel.zip
