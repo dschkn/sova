@@ -27,6 +27,12 @@ CREATE TABLE IF NOT EXISTS alert(id INTEGER PRIMARY KEY,user INT,body TEXT,kind 
 CREATE TABLE IF NOT EXISTS operation(user INT,key TEXT,result TEXT,PRIMARY KEY(user,key));
 """
 EXTRAS = """
+CREATE TABLE IF NOT EXISTS workspace_meta(name TEXT PRIMARY KEY,value TEXT);
+CREATE TABLE IF NOT EXISTS calendar_feed(hash TEXT PRIMARY KEY,user INT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS invite_scope(hash TEXT PRIMARY KEY,task INT NOT NULL);
+CREATE TABLE IF NOT EXISTS task_guest(user INT PRIMARY KEY,task INT NOT NULL);
+CREATE TABLE IF NOT EXISTS board(id INTEGER PRIMARY KEY,name TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS column_status(board INT,name TEXT,position INT NOT NULL,PRIMARY KEY(board,name));
 CREATE TABLE IF NOT EXISTS comment(id INTEGER PRIMARY KEY,task INT,user INT,body TEXT,created INT);
 CREATE TABLE IF NOT EXISTS checklist(id INTEGER PRIMARY KEY,task INT,title TEXT,done INT DEFAULT 0);
 CREATE TABLE IF NOT EXISTS watching(task INT,user INT,PRIMARY KEY(task,user));
@@ -53,7 +59,17 @@ def setup():
     with database() as db:
         db.execute("pragma journal_mode=WAL")
         db.executescript(SCHEMA+EXTRAS)
+        db.execute("begin immediate")
+        db.execute("insert or ignore into workspace_meta values('id',?)",(secrets.token_hex(16)+".sova",))
+        if "board" not in {row["name"] for row in db.execute("pragma table_info(task)")}:
+            db.execute("alter table task add column board integer not null default 1")
+        if not db.execute("select 1 from board where id=1").fetchone():
+            db.execute("insert into board values(1,'Общая доска')")
+            seed_columns(db,1)
         db.execute("insert or ignore into room values(1,'Общий канал')")
+
+def seed_columns(db, board):
+    db.executemany("insert into column_status values(?,?,?)",[(board,label,pos) for pos,label in enumerate(STAGES)])
 
 def invite(db, role):
     token = secrets.token_urlsafe(32)
@@ -72,12 +88,29 @@ def field(data,key,limit=300):
     require(isinstance(value,str) and 0<len(value.strip())<=limit,400,"Проверьте поле "+key)
     return value.strip()
 
+def guest_task(db,uid):
+    row=db.execute("select task from task_guest where user=?",(uid,)).fetchone()
+    require(row)
+    return row[0]
+
 def state(db, me):
     uid=me["id"]
     def rows(sql,args=()):
         return [dict(row) for row in db.execute(sql,args)]
+    if me["role"]=="task-guest":
+        obj=guest_task(db,uid)
+        tasks=rows("select * from task where id=?",(obj,))
+        return dict(me=dict(me),tasks=tasks,members=[dict(me)],stages=sorted({t["stage"] for t in tasks}),
+            comments=rows("select * from comment where task=? order by id",(obj,)),
+            checks=rows("select * from checklist where task=?",(obj,)),activity=rows("select * from activity where task=? order by id desc",(obj,)),
+            watching=rows("select task from watching where user=? and task=?",(uid,obj)),
+            files=rows("select id,task,room,name from file where task=?",(obj,)),
+            alerts=rows("select * from alert where user=? and kind='task' and target=? order by id desc",(uid,obj)),
+            rooms=[],messages=[],archived=[],muted=[],invites=[])
     return dict(me=dict(me),members=rows("select id,name,role from member where active=1"),
         tasks=rows("select * from task order by id desc"),stages=STAGES,
+        boards=rows("select * from board order by id"),
+        columns=rows("select * from column_status order by board,position"),
         comments=rows("select * from comment order by id"),checks=rows("select * from checklist order by id"),
         activity=rows("select * from activity order by id desc limit 500"),
         watching=rows("select task from watching where user=?",(uid,)),
@@ -101,6 +134,21 @@ def change(db,me,data):
         require(db.execute("select 1 from participant where room=? and user=?",(room,uid)).fetchone())
     def existing_task(obj):
         require(db.execute("select 1 from task where id=?",(obj,)).fetchone())
+    if action=="calendar-link":
+        token=secrets.token_urlsafe(32)
+        db.execute("insert or replace into calendar_feed values(?,?)",(digest(token),uid))
+        return {"calendar":token}
+    if action=="calendar-revoke":
+        db.execute("delete from calendar_feed where user=?",(uid,))
+        return {}
+    if me["role"]=="task-guest":
+        require(action=="seen" or (action in ("comment","watch") and data.get("task")==guest_task(db,uid)))
+    if action=="task-invite":
+        require(admin)
+        task=data.get("task");existing_task(task)
+        token=invite(db,"task-guest")
+        db.execute("insert into invite_scope values(?,?)",(digest(token),task))
+        return {"invite":token}
     if action=="invite":
         role=data.get("role","member")
         require(admin and (role in ("member","guest") or (me["role"]=="owner" and role=="admin")))
@@ -162,7 +210,7 @@ def change(db,me,data):
         require(isinstance(people,list) and 0<len(people)<=100,400,"Выберите участников")
         room=db.execute("insert into room(name) values(?)",(field(data,"name"),)).lastrowid
         for other in set([uid]+people):
-            member(other);db.execute("insert into participant values(?,?)",(room,other))
+            member(other);require(not db.execute("select 1 from task_guest where user=?",(other,)).fetchone());db.execute("insert into participant values(?,?)",(room,other))
     elif action=="message":
         room=data.get("room"); require(db.execute("select 1 from participant where room=? and user=?",(room,uid)).fetchone())
         reply=data.get("reply")
@@ -171,27 +219,81 @@ def change(db,me,data):
                    (room,uid,field(data,"body",8000),int(time.time()),reply))
         for row in db.execute("select user from participant where room=? except select user from muted where room=?",(room,room)):
             notify(row[0],"Новое сообщение","room",room)
+    elif action=="board-create":
+        require(admin)
+        board=db.execute("insert into board(name) values(?)",(field(data,"name",80),)).lastrowid
+        seed_columns(db,board)
+    elif action in ("status-create","status-move","status-remove"):
+        require(admin)
+        board=data["board"]
+        require(db.execute("select 1 from board where id=?",(board,)).fetchone())
+        names=[r[0] for r in db.execute("select name from column_status where board=? order by position",(board,))]
+        name=field(data,"name",80)
+        if action=="status-create":
+            require(name not in names,409,"Статус уже существует")
+            db.execute("insert into column_status values(?,?,?)",(board,name,len(names)))
+        else:
+            require(name in names,409,"Статус уже изменился")
+            index=names.index(name)
+            names.remove(name)
+            if action=="status-move":
+                delta=data.get("delta");require(delta in (-1,1),400,"Некорректное направление")
+                names.insert(max(0,min(len(names),index+delta)),name)
+            else:
+                require(names,409,"Доске нужен хотя бы один статус")
+                if db.execute("select 1 from task where board=? and stage=?",(board,name)).fetchone():
+                    target=data.get("target")
+                    require(target in names,409,"Выберите статус для переноса задач")
+                    db.execute("update task set stage=?,revision=revision+1 where board=? and stage=?",(target,board,name))
+                db.execute("delete from column_status where board=? and name=?",(board,name))
+            db.executemany("update column_status set position=? where board=? and name=?",[(i,board,n) for i,n in enumerate(names)])
     elif action=="task":
         require(me["role"]!="guest")
-        title=field(data,"title"); stage=data.get("stage","Inbox");require(stage in STAGES,400,"Неизвестный статус")
+        title=field(data,"title"); board=data.get("board",1)
+        stage=data.get("stage","Inbox")
+        require(db.execute("select 1 from column_status where board=? and name=?",(board,stage)).fetchone(),400,"Неизвестный статус")
         who=data.get("assignee") or None
-        if who: member(who)
+        if who:
+            member(who)
+            require(not db.execute("select 1 from task_guest where user=? and task!=?",(who,data.get("id") or -1)).fetchone())
         due=data.get("due","")
         if due:
             import datetime
             datetime.date.fromisoformat(due)
         if data.get("id"):
             obj=data["id"]
-            cursor=db.execute("update task set title=?,stage=?,assignee=?,due=?,revision=revision+1 where id=? and revision=?",
-                              (title,stage,who,due,obj,data.get("revision")))
+            cursor=db.execute("update task set title=?,stage=?,assignee=?,due=?,revision=revision+1 where id=? and revision=? and board=?",
+                              (title,stage,who,due,obj,data.get("revision"),board))
             require(cursor.rowcount==1,409,"Задача изменилась. Сверьте версию перед повтором.")
         else:
-            obj=db.execute("insert into task(title,stage,assignee,due) values(?,?,?,?)",(title,stage,who,due)).lastrowid
+            obj=db.execute("insert into task(title,stage,assignee,due,board) values(?,?,?,?,?)",(title,stage,who,due,board)).lastrowid
         db.execute("insert into activity(task,user,stage,created) values(?,?,?,?)",(obj,uid,stage,int(time.time())))
         recipients={who}|{r[0] for r in db.execute("select user from watching where task=?",(obj,))}
         for recipient in recipients:notify(recipient,"Изменение задачи","task",obj)
     else: raise Problem(400,"Неизвестная операция")
     return {}
+
+def calendar_export(db,member):
+    rows=db.execute("select * from task where due!='' and (?!='task-guest' or id in (select task from task_guest where user=?))",(member["role"],member["id"]))
+    lines=["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//Sova//Team Tasks//RU","CALSCALE:GREGORIAN"]
+    for row in rows:
+        title=row["title"].replace(chr(92),chr(92)*2).replace(chr(13),"").replace(chr(10),r"\n").replace(",",r"\,").replace(";",r"\;")
+        stamp=db.execute("select max(created) from activity where task=?",(row["id"],)).fetchone()[0] or 0
+        lines.extend(["BEGIN:VTODO","UID:task-"+str(row["id"])+"@"+db.execute("select value from workspace_meta where name='id'").fetchone()[0],
+                      "DTSTAMP:"+time.strftime("%Y%m%dT%H%M%SZ",time.gmtime(stamp)),
+                      "SEQUENCE:"+str(row["revision"]),"SUMMARY:"+title,"DUE;VALUE=DATE:"+row["due"].replace("-",""),
+                      "STATUS:"+("COMPLETED" if row["stage"]=="Done" else "NEEDS-ACTION"),"END:VTODO"])
+    lines.append("END:VCALENDAR")
+    folded=[]
+    for line in lines:
+        part=bytearray()
+        for char in line:
+            encoded=char.encode()
+            if len(part)+len(encoded)>75:
+                folded.append(bytes(part));part=bytearray(b" ")
+            part.extend(encoded)
+        folded.append(bytes(part))
+    return b"\r\n".join(folded)+b"\r\n"
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
@@ -216,13 +318,25 @@ class Handler(BaseHTTPRequestHandler):
                 n=int(self.headers.get("Content-Length",0));require(0<n<=1450000,413,"Недопустимый размер")
                 data=json.loads(self.rfile.read(n));require(isinstance(data,dict),400,"Некорректный JSON")
             with database() as db:
+                if not post and route.startswith("/calendar/"):
+                    token=route.removeprefix("/calendar/").removesuffix(".ics")
+                    user=db.execute("select m.* from member m join calendar_feed f on m.id=f.user where f.hash=? and m.active=1",(digest(token),)).fetchone()
+                    require(user)
+                    return self.send(200,calendar_export(db,user),"text/calendar; charset=utf-8")
                 if post: db.execute("begin immediate")
                 if post and route=="/join":
                     token=digest(field(data,"token"))
                     row=db.execute("select role from invite where hash=? and expires>?",(token,now)).fetchone()
                     require(row,403,"Приглашение недействительно")
                     user=db.execute("insert into member(name,role) values(?,?)",(field(data,"name",100),row[0])).lastrowid
-                    db.execute("delete from invite where hash=?",(token,));db.execute("insert into participant values(1,?)",(user,))
+                    db.execute("delete from invite where hash=?",(token,))
+                    if row[0]=="task-guest":
+                        scope=db.execute("select task from invite_scope where hash=?",(token,)).fetchone()
+                        require(scope)
+                        db.execute("insert into task_guest values(?,?)",(user,scope[0]))
+                        db.execute("delete from invite_scope where hash=?",(token,))
+                    else:
+                        db.execute("insert into participant values(1,?)",(user,))
                     key=secrets.token_urlsafe(32)
                     db.execute("insert into session values(?,?,?)",(digest(key),user,now+2592000))
                     cookie="sova="+key+"; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict"+("" if self.server.local_http else "; Secure")
@@ -231,9 +345,12 @@ class Handler(BaseHTTPRequestHandler):
                     cookies=SimpleCookie(self.headers.get("Cookie","")); val=cookies.get("sova")
                     me=db.execute("select m.* from member m join session s on m.id=s.user where s.hash=? and s.expires>? and active=1",(digest(val.value if val else ""),now)).fetchone()
                     require(me,401,"Требуется действующее приглашение или вход")
+                    if me["role"]=="task-guest":
+                        require(route in ("/state","/op") or (not post and route.startswith("/download/")))
                     if not post and route.startswith("/download/"):
                         file=db.execute("select * from file where id=?",(int(route.split("/")[-1]),)).fetchone()
                         require(file and (file["task"] or db.execute("select 1 from participant where room=? and user=?",(file["room"],me["id"])).fetchone()))
+                        if me["role"]=="task-guest":require(file["task"]==guest_task(db,me["id"]))
                         self.send_response(200);self.send_header("Content-Type","application/octet-stream")
                         from urllib.parse import quote
                         self.send_header("Content-Disposition","attachment; filename*=UTF-8''"+quote(file["name"],safe=""))
@@ -252,7 +369,7 @@ class Handler(BaseHTTPRequestHandler):
                         if cached:result=json.loads(cached[0])
                         else:
                             result=change(db,me,data)
-                            if "invite" not in result:db.execute("insert into operation values(?,?,?)",(me["id"],key,json.dumps(result)))
+                            if "invite" not in result and "calendar" not in result:db.execute("insert into operation values(?,?,?)",(me["id"],key,json.dumps(result)))
                     else: raise Problem(404,"Не найдено")
             self.send(200,json.dumps(result).encode(),cookie=cookie)
         except Problem as e:self.send(e.status,json.dumps({"error":e.detail}).encode())

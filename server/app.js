@@ -1,4 +1,5 @@
 const main=document.querySelector("main"), notice=document.querySelector("#notice");
+let boardId=Number(localStorage.getItem("sova.board"))||1;
 let data,room=1,reply=null,older=[],edit=null,mine=false,showArchived=false,query="",busy=false;
 const node=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
 const button=(text,fn)=>{const b=node("button",text);b.type="button";b.onclick=()=>Promise.resolve(fn()).catch(e=>notice.textContent=e.message);return b;};
@@ -48,8 +49,21 @@ function login(){
  const hash=new URLSearchParams(location.hash.slice(1));if(hash.has("invite")){token.value=hash.get("invite");history.replaceState(null,"",location.pathname);}
  form(main,[name,token],"Присоединиться",async()=>{await api("/join",{name:name.value,token:token.value});await refresh(true);});
 }
+function calendarControls(parent){
+ parent.append(button("Подписка на сроки задач",async()=>{
+   if(!confirm("Создать персональную ссылку для календаря? Прежняя ссылка перестанет работать."))return;
+   const result=await api("/op",{action:"calendar-link",key:crypto.randomUUID()});
+   const link=input("Скопируйте в Календарь → Новый календарь → В сети");link.readOnly=true;
+   link.value=location.origin+"/calendar/"+result.calendar+".ics";parent.append(link);link.select();
+ }),button("Отозвать ссылку календаря",()=>confirm("Отключить подписку?")&&op({action:"calendar-revoke"})));
+}
 function render(){
  if(!data)return;
+ if(data.me.role==="task-guest"){
+   const task=data.tasks[0];main.replaceChildren(node("h1",task?.title||"Задача недоступна"));
+   if(task){calendarControls(main);main.append(node("p",[task.stage,task.due].filter(Boolean).join(" · ")));taskDetails(main,task);}
+   return;
+ }
  const page=location.hash.slice(1)||"chat",name=id=>data.members.find(m=>m.id===id)?.name||"Участник";
  main.replaceChildren(node("h1",({team:"Команда",board:"Командные задачи",alerts:"Уведомления",chat:"Чаты"})[page]||"Чаты"));
  if(page==="team"){
@@ -58,13 +72,31 @@ function render(){
    if(["owner","admin"].includes(data.me.role)){const role=select([["member","Сотрудник"],["guest","Гость"],...(data.me.role==="owner"?[["admin","Администратор"]]:[])],"member");
    form(main,[role],"Создать приглашение",async()=>{const v=await api("/op",{action:"invite",role:role.value,key:crypto.randomUUID()});const link=input("Ссылка приглашения");link.readOnly=true;link.value=location.origin+"/#invite="+v.invite;main.append(link);link.select();});}
  }else if(page==="board"){
-   const t=edit||{},title=input("Название"),due=input("Срок","date"),who=select([["","Без исполнителя"],...data.members.map(m=>[m.id,m.name])],t.assignee||""),stage=select(data.stages.map(s=>[s,s]),t.stage||"Inbox");
+   calendarControls(main);
+   const boards=data.boards||[{id:1,name:"Общая доска"}];
+   if(edit?.board)boardId=edit.board;
+   if(!boards.some(b=>b.id===boardId))boardId=1;
+   const stages=data.columns?data.columns.filter(c=>c.board===boardId).map(c=>c.name):data.stages;
+   const picker=select(boards.map(b=>[b.id,b.name]),boardId);
+   picker.setAttribute("aria-label","Доска проекта");
+   picker.onchange=()=>{edit=null;boardId=Number(picker.value);localStorage.setItem("sova.board",String(boardId));render();};main.append(picker);
+   if(["owner","admin"].includes(data.me.role)){
+     main.append(button("Новая доска",()=>{const name=prompt("Название доски проекта");if(name)return op({action:"board-create",name});}),
+       button("Добавить статус",()=>{const name=prompt("Название статуса");if(name)return op({action:"status-create",board:boardId,name});}));
+   }
+   const t=edit||{},title=input("Название"),due=input("Срок","date"),who=select([["","Без исполнителя"],...data.members.map(m=>[m.id,m.name])],t.assignee||""),stage=select(stages.map(s=>[s,s]),t.stage||stages[0]);
    title.value=t.title||"";due.value=t.due||"";
-   if(data.me.role!=="guest")form(main,[title,due,who,stage],edit?"Сохранить":"Добавить",async()=>{const fields={action:"task",id:t.id,revision:t.revision,title:title.value,due:due.value,assignee:Number(who.value),stage:stage.value};edit=null;await op(fields);});
+   if(data.me.role!=="guest")form(main,[title,due,who,stage],edit?"Сохранить":"Добавить",async()=>{const fields={action:"task",board:boardId,id:t.id,revision:t.revision,title:title.value,due:due.value,assignee:Number(who.value),stage:stage.value};edit=null;await op(fields);});
    if(edit?.id)taskDetails(main,edit);
    main.append(button(mine?"Показать все":"Мои задачи",()=>{mine=!mine;render();}));
    const lanes=node("div");lanes.className="lanes";main.append(lanes);
-   for(const status of data.stages){const lane=node("section");lane.append(node("h2",status));lanes.append(lane);for(const task of data.tasks.filter(t=>t.stage===status && (!mine||t.assignee===data.me.id))){const row=node("article",task.title);row.append(node("time",[task.due,task.assignee&&name(task.assignee)].filter(Boolean).join(" · ")));row.append(button("Открыть",()=>{edit=task;render();}));lane.append(row);}}
+   for(const status of stages){const lane=node("section");lane.append(node("h2",status));lanes.append(lane);
+     if(["owner","admin"].includes(data.me.role)){
+       const controls=node("details");controls.append(node("summary","Настроить статус"));lane.append(controls);
+       for(const [delta,label] of [[-1,"Влево"],[1,"Вправо"]])controls.append(button(label,()=>op({action:"status-move",board:boardId,name:status,delta})));
+       if(stages.length>1){const options=stages.filter(s=>s!==status);const target=select(options.map(s=>[s,s]),options[0]);target.setAttribute("aria-label","Куда переместить задачи");controls.append(target,button("Удалить статус",()=>confirm("Перенести задачи в «"+target.value+"» и удалить статус «"+status+"»?")&&op({action:"status-remove",board:boardId,name:status,target:target.value})));}
+     }
+     for(const task of data.tasks.filter(t=>(t.board||1)===boardId && t.stage===status && (!mine||t.assignee===data.me.id))){const row=node("article",task.title);row.append(node("time",[task.due,task.assignee&&name(task.assignee)].filter(Boolean).join(" · ")));row.append(button("Открыть",()=>{edit=task;render();}));lane.append(row);}}
  }else if(page==="alerts"){
    for(const a of data.alerts){const row=node("article",a.body);row.append(button(a.seen?"Открыть":"Прочитать",async()=>{await op({action:"seen",id:a.id});if(a.kind==="room")room=a.target;else edit=data.tasks.find(t=>t.id===a.target);location.hash=a.kind==="room"?"chat":"board";}));main.append(row);}
  }else{
@@ -97,6 +129,7 @@ function files(parent,scope) {
  for(const file of data.files.filter(f=>Object.entries(scope).every(([k,v])=>f[k]===v))){
    const link=node("a",file.name);link.href="/download/"+file.id;link.download=file.name;parent.append(link,node("br"));
  }
+ if(scope.task&&["guest","task-guest"].includes(data.me.role))return;
  const picker=input("Вложение до 1 МБ","file");
  picker.onchange=async()=>{const f=picker.files[0];if(!f)return;if(f.size>1048576||!f.size){notice.textContent="Выберите файл от 1 байта до 1 МБ";return;}
    try{const bytes=new Uint8Array(await f.arrayBuffer());let text="";for(const b of bytes)text+=String.fromCharCode(b);
@@ -104,12 +137,16 @@ function files(parent,scope) {
  parent.append(picker);
 }
 function taskDetails(parent,t){
+ if(["admin","owner"].includes(data.me.role))parent.append(button("Пригласить только к этой задаче",async()=>{
+   const result=await api("/op",{action:"task-invite",task:t.id,key:crypto.randomUUID()});
+   const link=input("Одноразовая ссылка к задаче");link.readOnly=true;link.value=location.origin+"/#invite="+result.invite;parent.append(link);link.select();
+ }));
  const scope={task:t.id};const section=node("aside");parent.append(section);
  section.append(node("h2",t.title),button("Закрыть",()=>{edit=null;render();}));
  const watching=data.watching.some(w=>w.task===t.id);
  section.append(button(watching?"Перестать наблюдать":"Наблюдать",()=>op({action:"watch",...scope,enabled:!watching})));
- for(const entry of data.checks.filter(i=>i.task===t.id)){const b=input(entry.title,"checkbox");b.checked=Boolean(entry.done);b.disabled=data.me.role==="guest";b.onchange=()=>op({action:"check-done",...scope,id:entry.id,done:b.checked});const label=node("label",entry.title);label.prepend(b);section.append(label,node("br"));}
- if(data.me.role!=="guest"){const title=input("Пункт чек-листа");form(section,[title],"Добавить пункт",()=>op({action:"check",...scope,title:title.value}));}
+ for(const entry of data.checks.filter(i=>i.task===t.id)){const b=input(entry.title,"checkbox");b.checked=Boolean(entry.done);b.disabled=["guest","task-guest"].includes(data.me.role);b.onchange=()=>op({action:"check-done",...scope,id:entry.id,done:b.checked});const label=node("label",entry.title);label.prepend(b);section.append(label,node("br"));}
+ if(!["guest","task-guest"].includes(data.me.role)){const title=input("Пункт чек-листа");form(section,[title],"Добавить пункт",()=>op({action:"check",...scope,title:title.value}));}
  for(const c of data.comments.filter(i=>i.task===t.id))section.append(node("article",(data.members.find(u=>u.id===c.user)?.name||"Участник")+" · "+c.body));
  const body=input("Комментарий или @имя");form(section,[body],"Комментарий",()=>op({action:"comment",...scope,body:body.value}));
  files(section,scope);

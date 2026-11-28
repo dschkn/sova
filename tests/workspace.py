@@ -75,6 +75,35 @@ with tempfile.TemporaryDirectory() as folder:
         invitation=call(a,"/state")["invites"][0]
         op(a,action="revoke-invite",id=invitation["id"])
         denied(403,lambda:call(client(),"/join",dict(name="D",token=unused)))
+        op(a,action="board-create",name="Проект")
+        board=call(a,"/state")["boards"][-1]["id"]
+        denied(403,lambda:op(b,action="status-create",board=board,name="Проверка"))
+        op(a,action="status-create",board=board,name="Проверка")
+        op(a,action="task",board=board,stage="Проверка",title="Срок, один",due="2026-12-01")
+        task=call(a,"/state")["tasks"][0]
+        op(a,action="status-move",board=board,name="Проверка",delta=-1)
+        denied(409,lambda:op(a,action="status-remove",board=board,name="Проверка"))
+        op(a,action="status-remove",board=board,name="Проверка",target="Review")
+        assert call(a,"/state")["tasks"][0]["stage"]=="Review"
+        scoped=client()
+        token=op(a,action="task-invite",task=task["id"])["invite"]
+        call(scoped,"/join",dict(token=token,name="Scoped"))
+        state=call(scoped,"/state")
+        assert [t["id"] for t in state["tasks"]]==[task["id"]]
+        assert not any(state[k] for k in ["rooms","messages","comments","checks","files"])
+        denied(403,lambda:call(scoped,"/history?room=1"))
+        denied(403,lambda:op(scoped,action="comment",task=record["id"],body="Example"))
+        denied(403,lambda:call(scoped,f"/download/{attachment}"))
+        op(scoped,action="comment",task=task["id"],body="Example")
+        feed=op(scoped,action="calendar-link")["calendar"]
+        path=base+"/calendar/"+feed+".ics"
+        exported=client().open(path).read().decode()
+        assert exported.count("BEGIN:VTODO")==1 and "DUE;VALUE=DATE:20261201" in exported
+        assert "Срок"+chr(92)+", один" in exported
+        assert exported==client().open(path).read().decode()
+        op(scoped,action="calendar-revoke");denied(403,lambda:client().open(path))
+        op(a,action="deactivate",user=state["me"]["id"])
+        denied(401,lambda:call(scoped,"/state"))
         op(a,action="deactivate",user=bid);denied(401,lambda:call(b,"/state"))
         print("PASS · invitations, assignments, notifications, revisions, retry, private room, revocation")
     finally:process.terminate();process.wait()
